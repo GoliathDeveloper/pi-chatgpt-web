@@ -1,0 +1,19 @@
+pi-chatgpt-web
+Copyright 2026 Zach Bonfil
+
+This product includes software developed as modifications to opencli
+(https://github.com/jackwener/opencli), Copyright 2025 jackwener, licensed
+under the Apache License, Version 2.0.
+
+The files under `overlays/patches/` are unified diffs against the following
+files as published in `@jackwener/opencli@1.8.6`:
+
+  clis/chatgpt/utils.js
+  dist/src/execution.js
+  dist/src/commanderAdapter.js
+  dist/src/cli-argv-preprocess.js
+
+No upstream source is redistributed in this repository. The patches are
+applied locally to your own opencli install by `overlays/apply-overlay.mjs`,
+and can be reverted with `--revert`. See `overlays/README.md` for what each
+patch changes.

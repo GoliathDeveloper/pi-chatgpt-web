@@ -1,0 +1,529 @@
+--- a/clis/chatgpt/utils.js
++++ b/clis/chatgpt/utils.js
+@@ -1060,14 +1060,178 @@
+     return true;
+ }
+ 
++function extractionPrepareLog(result) {
++    console.error(
++        `[opencli-chatgpt-extraction] extraction: prepare messages=${result.messageCount ?? 0} assistants=${result.assistantCount ?? 0} len=${result.lastAssistantLen ?? 0} stable=${result.stable ? 'true' : 'false'} foreground=${result.foreground ? 'true' : 'false'}`,
++    );
++}
++
++function looksLikeIncompleteToolFence(text) {
++    const trimmed = String(text || '').trim();
++    if (!trimmed) {
++        return false;
++    }
++    if (/^tool\s*\n/i.test(trimmed) || trimmed.startsWith('```tool')) {
++        const bareMatch = trimmed.match(/^tool\s*\n([\s\S]*)$/i);
++        const body = bareMatch
++            ? bareMatch[1]
++            : trimmed.replace(/^```tool\s*\n?/i, '').replace(/\n?```\s*$/, '');
++        if (!body.trim()) {
++            return true;
++        }
++        if (body.includes('{') && !/\}\s*$/.test(body.trim())) {
++            return true;
++        }
++        try {
++            JSON.parse(body.trim());
++        } catch {
++            return true;
++        }
++    }
++    return false;
++}
++
++const PREPARE_CONVERSATION_SCROLL_JS = `(() => {
++    const normalize = (value) => String(value || '').replace(/\\u00a0/g, ' ').replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
++    const isHidden = (el) => {
++        if (!(el instanceof HTMLElement)) return true;
++        const style = window.getComputedStyle(el);
++        return style.display === 'none' || style.visibility === 'hidden';
++    };
++    const roleOf = (node) => {
++        const attr = node.getAttribute('data-message-author-role') || node.getAttribute('data-author') || '';
++        if (/assistant/i.test(attr)) return 'Assistant';
++        if (/user/i.test(attr)) return 'User';
++        const testid = node.getAttribute('data-testid') || '';
++        if (/assistant/i.test(testid)) return 'Assistant';
++        if (/user/i.test(testid)) return 'User';
++        return '';
++    };
++    const collectTurnNodes = () => {
++        const articles = Array.from(document.querySelectorAll('article[data-testid*="conversation-turn"]'));
++        let nodes = articles.length
++            ? articles
++            : Array.from(document.querySelectorAll('[data-message-author-role]')).filter((node) => {
++                const outer = node.parentElement?.closest('[data-message-author-role], article[data-testid*="conversation-turn"]');
++                return !outer || outer === node;
++            });
++        nodes = nodes.filter((node, i, arr) => !arr.some((other, j) => j !== i && other !== node && other.contains(node)));
++        return nodes.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
++    };
++    const scrollRoots = [
++        document.querySelector('main [data-testid="conversation-turns"]'),
++        document.querySelector('main'),
++        document.scrollingElement,
++        document.documentElement,
++    ].filter(Boolean);
++    for (const root of scrollRoots) {
++        try {
++            if (root.scrollHeight > root.clientHeight + 8) {
++                root.scrollTop = root.scrollHeight;
++            }
++        } catch {
++            // ignore
++        }
++    }
++    try {
++        window.scrollTo(0, document.body.scrollHeight);
++    } catch {
++        // ignore
++    }
++    const turns = collectTurnNodes();
++    for (const node of turns) {
++        if (isHidden(node)) continue;
++        try {
++            node.scrollIntoView({ block: 'center', inline: 'nearest' });
++        } catch {
++            // ignore
++        }
++    }
++    let assistantCount = 0;
++    let messageCount = 0;
++    let lastAssistantLen = 0;
++    for (const node of turns) {
++        if (!(node instanceof HTMLElement) || isHidden(node)) continue;
++        let role = roleOf(node);
++        const roleNode = node.querySelector('[data-message-author-role], [data-author]');
++        if (!role && roleNode) role = roleOf(roleNode);
++        if (!role) continue;
++        const contentNode = node.querySelector('[data-message-author-role] .markdown')
++            || node.querySelector('.markdown')
++            || node.querySelector('[data-message-author-role]')
++            || node;
++        const text = normalize(contentNode instanceof HTMLElement ? (contentNode.innerText || contentNode.textContent || '') : '');
++        if (!text) continue;
++        messageCount += 1;
++        if (role === 'Assistant') {
++            assistantCount += 1;
++            lastAssistantLen = text.length;
++        }
++    }
++    return { messageCount, assistantCount, lastAssistantLen };
++})()`;
++
++export async function prepareConversationForExtraction(page, options = {}) {
++    const quiescenceMs = Number(options.quiescenceMs ?? 2000);
++    const pollMs = Number(options.pollMs ?? 200);
++    const timeoutMs = Number(options.timeoutMs ?? 8000);
++    const foreground = !!options.foreground;
++    const deadline = Date.now() + timeoutMs;
++    let lastSnapshot = '';
++    let stableSince = 0;
++
++    for (let pass = 0; pass < 3; pass += 1) {
++        await page.evaluate(PREPARE_CONVERSATION_SCROLL_JS);
++        await page.wait(100);
++    }
++
++    while (Date.now() < deadline) {
++        const probe = unwrapEvaluateResult(await page.evaluate(PREPARE_CONVERSATION_SCROLL_JS));
++        const snapshot = JSON.stringify([
++            Number(probe?.messageCount ?? 0),
++            Number(probe?.assistantCount ?? 0),
++            Number(probe?.lastAssistantLen ?? 0),
++        ]);
++        if (snapshot !== '0,0,0' && snapshot === lastSnapshot) {
++            if (!stableSince) {
++                stableSince = Date.now();
++            }
++            if (Date.now() - stableSince >= quiescenceMs) {
++                const result = {
++                    stable: true,
++                    messageCount: Number(probe?.messageCount ?? 0),
++                    assistantCount: Number(probe?.assistantCount ?? 0),
++                    lastAssistantLen: Number(probe?.lastAssistantLen ?? 0),
++                    foreground,
++                };
++                extractionPrepareLog(result);
++                return result;
++            }
++        } else {
++            lastSnapshot = snapshot;
++            stableSince = 0;
++        }
++        await page.wait(pollMs);
++    }
++
++    const probe = unwrapEvaluateResult(await page.evaluate(PREPARE_CONVERSATION_SCROLL_JS));
++    const result = {
++        stable: false,
++        messageCount: Number(probe?.messageCount ?? 0),
++        assistantCount: Number(probe?.assistantCount ?? 0),
++        lastAssistantLen: Number(probe?.lastAssistantLen ?? 0),
++        foreground,
++    };
++    extractionPrepareLog(result);
++    return result;
++}
++
+ export async function getVisibleMessages(page) {
+     const result = requireArrayEvaluateResult(unwrapEvaluateResult(await page.evaluate(`(() => {
+-        const isVisible = (el) => {
+-            if (!(el instanceof HTMLElement)) return false;
++        const isHidden = (el) => {
++            if (!(el instanceof HTMLElement)) return true;
+             const style = window.getComputedStyle(el);
+-            if (style.display === 'none' || style.visibility === 'hidden') return false;
+-            const rect = el.getBoundingClientRect();
+-            return rect.width > 0 && rect.height > 0;
++            return style.display === 'none' || style.visibility === 'hidden';
+         };
+         const normalize = (value) => String(value || '').replace(/\\u00a0/g, ' ').replace(/[ \\t]+\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+         const roleOf = (node) => {
+@@ -1082,13 +1246,26 @@
+             if (/you|user/i.test(label)) return 'User';
+             return '';
+         };
++        const collectTurnNodes = () => {
++            const articles = Array.from(document.querySelectorAll('article[data-testid*="conversation-turn"]'));
++            let nodes = articles.length
++                ? articles
++                : Array.from(document.querySelectorAll('[data-message-author-role]')).filter((node) => {
++                    const outer = node.parentElement?.closest('[data-message-author-role], article[data-testid*="conversation-turn"]');
++                    return !outer || outer === node;
++                });
++            nodes = nodes.filter((node, i, arr) => !arr.some((other, j) => j !== i && other !== node && other.contains(node)));
++            return nodes.sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
++        };
+ 
+-        let nodes = Array.from(document.querySelectorAll('[data-message-author-role], article[data-testid*="conversation-turn"]'));
+-        nodes = nodes.filter((node) => node instanceof HTMLElement && isVisible(node));
+-
+         const rows = [];
+-        const seen = new Set();
+-        for (const node of nodes) {
++        for (const node of collectTurnNodes()) {
++            if (!(node instanceof HTMLElement) || isHidden(node)) continue;
++            try {
++                node.scrollIntoView({ block: 'center', inline: 'nearest' });
++            } catch {
++                // ignore
++            }
+             let role = roleOf(node);
+             const roleNode = node.querySelector('[data-message-author-role], [data-author]');
+             if (!role && roleNode) role = roleOf(roleNode);
+@@ -1101,9 +1278,6 @@
+             const html = contentNode instanceof HTMLElement ? (contentNode.innerHTML || '') : '';
+             const text = normalize(contentNode instanceof HTMLElement ? (contentNode.innerText || contentNode.textContent || '') : '');
+             if (!text) continue;
+-            const key = role + '\\n' + text;
+-            if (seen.has(key)) continue;
+-            seen.add(key);
+             rows.push({ role, text, html });
+         }
+         return rows;
+@@ -1128,9 +1302,51 @@
+     }));
+ }
+ 
+-export async function getChatGPTDetailRows(page, { wantMarkdown = false, stableSeconds = 0 } = {}) {
++export async function getChatGPTDetailRows(page, { wantMarkdown = false, stableSeconds = 0, skipPrepare = false, conversationId = '' } = {}) {
++    const resolvedId = await resolveConversationId(page, conversationId);
++    let messages = [];
++
++    await logActiveModelClass(page);
++
++    if (resolvedId && apiMessagesEnabled()) {
++        const apiResult = await fetchChatGPTConversationMessages(page, resolvedId);
++        if (apiResult.messages.length) {
++            messages = apiResult.messages;
++            const assistants = messages.filter((message) => message.Role === 'Assistant');
++            extractionApiLog({
++                conversationId: resolvedId,
++                messageCount: messages.length,
++                assistantCount: assistants.length,
++                lastAssistantLen: String(assistants[assistants.length - 1]?.Text ?? '').length,
++                transport: apiResult.transport,
++            });
++        }
++    }
++
++    if (!messages.length) {
++        if (!skipPrepare) {
++            await prepareConversationForExtraction(page);
++        }
++        messages = await getVisibleMessages(page);
++        if (
++            !skipPrepare
++            && messages.length
++            && process?.env?.OPENCLI_CHATGPT_FOREGROUND_FALLBACK === '1'
++        ) {
++            const lastText = String(messages[messages.length - 1]?.Text ?? '');
++            if (looksLikeIncompleteToolFence(lastText)) {
++                try {
++                    await page.evaluate('try { window.focus(); } catch { /* ignore */ }');
++                } catch {
++                    // ignore focus failures
++                }
++                await prepareConversationForExtraction(page, { foreground: true, quiescenceMs: 1500 });
++                messages = await getVisibleMessages(page);
++            }
++        }
++    }
++
+     const generating = await isGenerating(page);
+-    const messages = await getVisibleMessages(page);
+     return {
+         messages,
+         rows: formatChatGPTDetailMessages(messages, { wantMarkdown, generating, stableSeconds }),
+@@ -1138,20 +1354,44 @@
+     };
+ }
+ 
+-export async function waitForChatGPTDetailRows(page, { wantMarkdown = false, timeoutSeconds = 120, stableSeconds = 6 } = {}) {
++export async function waitForChatGPTDetailRows(page, { wantMarkdown = false, timeoutSeconds = 120, stableSeconds = 6, conversationId = '' } = {}) {
+     const startTime = Date.now();
+     let lastKey = '';
+     let stableStartedAt = 0;
++    const resolvedId = await resolveConversationId(page, conversationId);
++    const useApi = resolvedId && apiMessagesEnabled();
+ 
+     while (Date.now() - startTime < timeoutSeconds * 1000) {
+         const generating = await isGenerating(page);
+-        const messages = await getVisibleMessages(page);
++        let messages = [];
++
++        if (useApi) {
++            const apiResult = await fetchChatGPTConversationMessages(page, resolvedId);
++            if (apiResult.messages.length) {
++                messages = apiResult.messages;
++            }
++        }
++        if (!messages.length) {
++            await prepareConversationForExtraction(page, { quiescenceMs: 1000, timeoutMs: 4000 });
++            messages = await getVisibleMessages(page);
++        }
++
+         const key = JSON.stringify(messages.map((message) => [message.Role, message.Text]));
+         if (!generating && messages.length && messages[messages.length - 1]?.Role === 'Assistant') {
+             if (key === lastKey) {
+                 if (!stableStartedAt) stableStartedAt = Date.now();
+                 const elapsedSeconds = Math.floor((Date.now() - stableStartedAt) / 1000);
+                 if (elapsedSeconds >= stableSeconds) {
++                    if (useApi) {
++                        const assistants = messages.filter((message) => message.Role === 'Assistant');
++                        extractionApiLog({
++                            conversationId: resolvedId,
++                            messageCount: messages.length,
++                            assistantCount: assistants.length,
++                            lastAssistantLen: String(assistants[assistants.length - 1]?.Text ?? '').length,
++                            transport: 'api-stable',
++                        });
++                    }
+                     return {
+                         messages,
+                         rows: formatChatGPTDetailMessages(messages, {
+@@ -1182,6 +1422,7 @@
+ 
+ function normalizeDeepResearchText(value) {
+     return String(value || '')
++        .replace(/\uE200[^\uE201]*\uE201/g, '')
+         .replace(/\u00a0/g, ' ')
+         .replace(/[ \t]+\n/g, '\n')
+         .replace(/\n{3,}/g, '\n\n')
+@@ -1344,8 +1585,191 @@
+ function conversationIdFromUrl(url) {
+     const match = String(url || '').match(/\/c\/([a-zA-Z0-9_-]+)/);
+     return match?.[1] || '';
++}
++
++function apiMessagesEnabled() {
++    return process?.env?.OPENCLI_CHATGPT_API_MESSAGES !== '0';
++}
++
++function extractionApiLog(result) {
++    console.error(
++        `[opencli-chatgpt-extraction] extraction: source=api conversation=${result.conversationId || ''} messages=${result.messageCount ?? 0} assistants=${result.assistantCount ?? 0} len=${result.lastAssistantLen ?? 0} transport=${result.transport || 'unknown'}`,
++    );
++}
++
++async function logActiveModelClass(page) {
++    try {
++        const current = await getCurrentChatGPTModel(page);
++        console.error(
++            `[opencli-chatgpt-extraction] model: active=${current.model || 'unknown'} label=${current.label || 'unknown'}`,
++        );
++    } catch {
++        console.error('[opencli-chatgpt-extraction] model: active=unknown label=unknown');
++    }
++}
++
++function messageTextFromChatGPTContent(content) {
++    if (!content || typeof content !== 'object') {
++        return '';
++    }
++    const parts = Array.isArray(content.parts) ? content.parts : [];
++    const textParts = parts.filter((part) => typeof part === 'string');
++    if (textParts.length) {
++        return normalizeDeepResearchText(textParts.join('\n'));
++    }
++    if (typeof content.text === 'string') {
++        return normalizeDeepResearchText(content.text);
++    }
++    return '';
++}
++
++function extractMessagesFromConversationPayload(payload) {
++    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
++        return [];
++    }
++    const mapping = payload.mapping;
++    if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) {
++        return [];
++    }
++
++    let currentNodeId = String(payload.current_node || payload.currentNode || '').trim();
++    if (!currentNodeId || !mapping[currentNodeId]) {
++        for (const [id, node] of Object.entries(mapping)) {
++            const parent = String(node?.parent || '').trim();
++            if (!parent || !mapping[parent]) {
++                currentNodeId = id;
++                break;
++            }
++        }
++    }
++
++    const pathIds = [];
++    let walkId = currentNodeId;
++    const seen = new Set();
++    while (walkId && mapping[walkId] && !seen.has(walkId)) {
++        seen.add(walkId);
++        pathIds.unshift(walkId);
++        walkId = String(mapping[walkId]?.parent || '').trim();
++    }
++
++    const messages = [];
++    for (const messageId of pathIds) {
++        const message = mapping[messageId]?.message;
++        if (!message || typeof message !== 'object') {
++            continue;
++        }
++        const role = String(message.author?.role || '').toLowerCase();
++        if (role !== 'user' && role !== 'assistant') {
++            continue;
++        }
++        const text = messageTextFromChatGPTContent(message.content);
++        if (!text) {
++            continue;
++        }
++        messages.push({
++            Role: role === 'assistant' ? 'Assistant' : 'User',
++            Text: text,
++            Html: '',
++        });
++    }
++    return messages.map((message, index) => ({ Index: index + 1, ...message }));
+ }
+ 
++async function resolveConversationId(page, conversationId = '') {
++    const direct = String(conversationId || '').trim();
++    if (direct) {
++        return direct;
++    }
++    try {
++        const url = unwrapEvaluateResult(await page.evaluate('window.location.href'));
++        return conversationIdFromUrl(String(url || ''));
++    } catch {
++        return '';
++    }
++}
++
++async function fetchConversationPayloadBearerFirst(page, conversationId) {
++    if (!conversationId) {
++        return { error: 'missing-conversation-id' };
++    }
++    const errors = [];
++
++    try {
++        const bearerAuth = await buildChatGPTConversationHeaders(page, { includeAuthorization: true });
++        if (bearerAuth.ok) {
++            const response = await fetch(`${CHATGPT_URL}/backend-api/conversation/${encodeURIComponent(conversationId)}`, {
++                method: 'GET',
++                headers: bearerAuth.headers,
++                signal: AbortSignal.timeout(15000),
++            });
++            if (response.ok) {
++                const payload = await response.json();
++                return { payload, transport: 'node-bearer', status: response.status };
++            }
++            errors.push(`node bearer status ${response.status}`);
++        } else {
++            errors.push(`node bearer auth ${bearerAuth.reason || bearerAuth.status}`);
++        }
++    } catch (error) {
++        errors.push(`node bearer fetch ${String(error?.message || error)}`);
++    }
++
++    try {
++        const bearerAuth = await buildChatGPTConversationHeaders(page, { includeAuthorization: true });
++        const bearerToken = bearerAuth.ok
++            ? String(bearerAuth.headers.authorization || '').replace(/^Bearer\s+/i, '')
++            : '';
++        const result = unwrapEvaluateResult(await withTimeout(page.evaluate(`(async () => {
++            const bearerToken = ${JSON.stringify(bearerToken)};
++            const headers = { accept: 'application/json' };
++            if (bearerToken) {
++                headers.authorization = 'Bearer ' + bearerToken;
++            }
++            const response = await fetch('/backend-api/conversation/${encodeURIComponent(conversationId)}', {
++                credentials: 'include',
++                headers,
++            });
++            const text = await response.text();
++            return {
++                ok: response.ok,
++                status: response.status,
++                text,
++            };
++        })()`), 8000, 'conversation fetch bearer page'));
++        if (result?.ok) {
++            const payload = parseJsonMaybe(result.text);
++            if (payload) {
++                return { payload, transport: 'page-bearer', status: result.status };
++            }
++            errors.push('page bearer fetch returned non-json');
++        } else {
++            errors.push(`page bearer fetch status ${result?.status || 0}`);
++        }
++    } catch (error) {
++        errors.push(`page bearer fetch ${String(error?.message || error)}`);
++    }
++
++    const legacy = await fetchChatGPTConversationPayload(page, conversationId);
++    if (legacy?.payload) {
++        return { payload: legacy.payload, transport: legacy.transport || 'legacy-cookie', status: legacy.status };
++    }
++    errors.push(legacy?.error || 'legacy fetch failed');
++    return { error: errors.join('; ') };
++}
++
++async function fetchChatGPTConversationMessages(page, conversationId) {
++    const fetched = await fetchConversationPayloadBearerFirst(page, conversationId);
++    if (!fetched?.payload) {
++        return { messages: [], error: fetched?.error || 'missing-payload' };
++    }
++    const messages = extractMessagesFromConversationPayload(fetched.payload);
++    return {
++        messages,
++        transport: fetched.transport,
++        conversationId: String(fetched.payload.conversation_id || fetched.payload.conversationId || conversationId || ''),
++    };
++}
++
+ async function buildChatGPTConversationHeaders(page, { includeAuthorization = false } = {}) {
+     if (typeof page.getCookies !== 'function') {
+         return { ok: false, status: 0, reason: 'missing-cookie-api' };

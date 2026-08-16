@@ -1,0 +1,18 @@
+--- a/dist/src/commanderAdapter.js
++++ b/dist/src/commanderAdapter.js
+@@ -52,6 +52,7 @@
+         subCmd
+             .option('--window <mode>', 'Browser window mode: foreground or background')
+             .option('--site-session <mode>', 'Adapter site session lifecycle: ephemeral or persistent')
++            .option('--browser-session <name>', 'Named persistent browser tab session (site:<site>:<name>)')
+             .option('--keep-tab <bool>', 'Keep the browser tab lease after the command finishes');
+     }
+     const originalHelpInformation = subCmd.helpInformation.bind(subCmd);
+@@ -110,6 +111,7 @@
+                 ...(typeof optionsRecord.trace === 'string' && optionsRecord.trace !== 'off' ? { trace: optionsRecord.trace } : {}),
+                 ...(cmd.browser && typeof optionsRecord.window === 'string' ? { windowMode: optionsRecord.window } : {}),
+                 ...(cmd.browser && typeof optionsRecord.siteSession === 'string' ? { siteSession: optionsRecord.siteSession } : {}),
++                ...(cmd.browser && typeof optionsRecord.browserSession === 'string' ? { browserSession: optionsRecord.browserSession } : {}),
+                 ...(cmd.browser && typeof optionsRecord.keepTab === 'string' ? { keepTab: optionsRecord.keepTab } : {}),
+             });
+             if (result === null || result === undefined) {

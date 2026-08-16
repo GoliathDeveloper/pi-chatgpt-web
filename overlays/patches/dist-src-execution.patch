@@ -1,0 +1,63 @@
+--- a/dist/src/execution.js
++++ b/dist/src/execution.js
+@@ -221,11 +221,21 @@
+             const profileRouting = profileRouteParams(profileSelection);
+             const contextId = profileSelection?.contextId;
+             const internal = cmd;
+-            const siteSession = resolveSiteSession(cmd, opts.siteSession);
+-            const session = resolveAdapterBrowserSession(cmd, siteSession);
+-            const keepTab = resolveKeepTab(siteSession, opts.keepTab);
++            const browserSessionName = normalizeBrowserSessionName(opts.browserSession);
++            const siteSession = browserSessionName ? 'persistent' : resolveSiteSession(cmd, opts.siteSession);
++            const session = resolveAdapterBrowserSession(cmd, siteSession, browserSessionName);
++            const keepTab = browserSessionName ? true : resolveKeepTab(siteSession, opts.keepTab);
++            const debugSession = process.env.OPENCLI_CHATGPT_DEBUG === '1' || process.env.OPENCLI_VERBOSE === '1';
++            if (debugSession) {
++                log.debug(`session=${session} siteSession=${siteSession} keepTab=${keepTab}`);
++            }
+             const windowMode = resolveBrowserWindowMode(cmd.defaultWindowMode ?? 'background', opts.windowMode);
+             result = await browserSession(BrowserFactory, async (page) => {
++                if (debugSession) {
++                    const targetId = page.getActivePage?.() ?? '';
++                    const url = await page.getCurrentUrl?.().catch(() => '');
++                    log.debug(`targetId=${targetId} url=${url ?? ''}`);
++                }
+                 const observation = traceMode === 'off'
+                     ? null
+                     : new ObservationSession({
+@@ -313,6 +323,11 @@
+                     // window stays open for reuse.
+                     if (!keepTab)
+                         await page.closeWindow?.().catch(() => { });
++                    if (debugSession) {
++                        const targetIdEnd = page.getActivePage?.() ?? '';
++                        const urlEnd = await page.getCurrentUrl?.().catch(() => '');
++                        log.debug(`targetId=${targetIdEnd} url=${urlEnd ?? ''} phase=end`);
++                    }
+                     return result;
+                 }
+                 catch (err) {
+@@ -457,10 +472,22 @@
+         return raw;
+     throw new ArgumentError(`--site-session must be one of: ephemeral, persistent. Received: "${String(raw)}"`);
+ }
++const BROWSER_SESSION_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
++function normalizeBrowserSessionName(raw) {
++    if (raw === undefined || raw === null || raw === '')
++        return null;
++    const name = String(raw).trim();
++    if (!BROWSER_SESSION_NAME_RE.test(name)) {
++        throw new ArgumentError(`--browser-session name must match [a-zA-Z0-9_-]{1,64}. Received: "${name}"`);
++    }
++    return name;
++}
+ function resolveSiteSession(cmd, rawOption) {
+     return normalizeSiteSession(rawOption) ?? cmd.siteSession ?? 'ephemeral';
+ }
+-function resolveAdapterBrowserSession(cmd, siteSession) {
++function resolveAdapterBrowserSession(cmd, siteSession, browserSessionName) {
++    if (browserSessionName)
++        return `site:${cmd.site}:${browserSessionName}`;
+     if (siteSession === 'persistent')
+         return `site:${cmd.site}`;
+     return `site:${cmd.site}:${crypto.randomUUID()}`;

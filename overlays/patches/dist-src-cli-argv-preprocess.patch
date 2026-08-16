@@ -1,0 +1,10 @@
+--- a/dist/src/cli-argv-preprocess.js
++++ b/dist/src/cli-argv-preprocess.js
+@@ -176,6 +176,7 @@
+     if (cmd.browser) {
+         options.set('--window', 'required');
+         options.set('--site-session', 'required');
++        options.set('--browser-session', 'required');
+         options.set('--keep-tab', 'required');
+     }
+     for (const arg of cmd.args ?? []) {

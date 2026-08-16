@@ -1,0 +1,31 @@
+{
+  "baseVersion": "1.8.6",
+  "patchId": "session-gateway-sprint03-d1-browser-session",
+  "description": "Bearer-first chatgpt utils (v43) plus --browser-session named tab transport for chatgpt adapters",
+  "targets": [
+    {
+      "path": "clis/chatgpt/utils.js",
+      "patch": "patches/clis-chatgpt-utils.patch",
+      "baselineMd5": "657091addc808f858da804788bf39c48",
+      "patchedMd5": "011c11a2a24159aeabc5e160a907fea7"
+    },
+    {
+      "path": "dist/src/execution.js",
+      "patch": "patches/dist-src-execution.patch",
+      "baselineMd5": "14945898086f2ab6a00134c876f744fe",
+      "patchedMd5": "3c9b841ecd0ebec63c5bc3b98407cbe9"
+    },
+    {
+      "path": "dist/src/commanderAdapter.js",
+      "patch": "patches/dist-src-commanderAdapter.patch",
+      "baselineMd5": "ad9a0dc282b68c51dc6703a95561b3cb",
+      "patchedMd5": "2437fca372d09689dca996048e2e13b8"
+    },
+    {
+      "path": "dist/src/cli-argv-preprocess.js",
+      "patch": "patches/dist-src-cli-argv-preprocess.patch",
+      "baselineMd5": "53e16024c114b6a32792d7fe246e340e",
+      "patchedMd5": "9448c66959b5ea2f9f523ce0a6e47fe2"
+    }
+  ]
+}
