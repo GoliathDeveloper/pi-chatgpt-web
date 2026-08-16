@@ -130,6 +130,30 @@ pi session its own persistent tab.
 * **Version pin.** The overlays are md5-gated to opencli 1.8.6 and refuse to
   apply to anything else.
 
+## Development
+
+Rather than copying into `~/.pi/agent/extensions/` and copying back to commit,
+symlink the checkout so edits land straight in the working tree:
+
+```bash
+cd ~/.pi/agent/extensions
+mv opencli-chatgpt-provider.ts opencli-chatgpt-provider.ts.bak
+mv chatgpt-gateway chatgpt-gateway.bak
+ln -s /path/to/pi-chatgpt-web/extensions/opencli-chatgpt-provider.ts .
+ln -s /path/to/pi-chatgpt-web/extensions/chatgpt-gateway .
+```
+
+pi resolves the symlinks and the relative `./chatgpt-gateway/*` imports work
+unchanged. Confirm the provider still registers:
+
+```bash
+pi --list-models | grep chatgpt-web    # expect: chatgpt-web  default  128K  8.2K
+```
+
+Editors that save by writing a temp file and renaming will replace the symlink
+with a regular file. If commits stop showing your edits, check
+`ls -l ~/.pi/agent/extensions` for a link that turned into a file.
+
 ## Traycer
 
 The provider recognizes Traycer A2A agent-message envelopes and will route
