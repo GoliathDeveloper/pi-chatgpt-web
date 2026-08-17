@@ -21,25 +21,24 @@ flowchart LR
 
 | Mode | Flag | Tools | Use for |
 | --- | --- | --- | --- |
-| **B1 chat-only** | default | disabled | Chat-shaped work. Safe, boring, no surprises. |
-| **B2 bridge** | `--chatgpt-bridge` | enabled | Agent loops. ChatGPT emits a tool call, pi executes it, the result is injected back into the thread. |
+| **B1 chat-only** | default | disabled | Chat-shaped work, where the model does not need to touch your files. |
+| **B2 bridge** | `--chatgpt-bridge` | enabled | Agent loops. ChatGPT emits a tool call, pi runs it, then pi injects the result back into the thread. |
 
-In B2 the browser transcript stays human-readable and pi shows native tool
-invocations for the same turns.
+In B2 the browser transcript stays readable, and pi shows the same turns as
+native tool invocations.
 
-**B2 auto-executes every tool call with no confirmation prompt**, including
-`bash` and `write`. That is deliberate for a single-operator setup. Do not run
-B2 against a repo you are not willing to let a model edit.
+**B2 runs every tool call without a confirmation prompt**, including `bash` and
+`write`. Do not point B2 at a repo you are unwilling to let a model edit.
 
 ## Requirements
 
 | Requirement | Notes |
 | --- | --- |
-| macOS | Tested here. Linux should work wherever the opencli browser bridge does. |
+| macOS | Tested on macOS. Linux should work wherever the opencli browser bridge does. |
 | Node.js 20+ | pi and opencli are npm packages. |
 | Google Chrome | Logged into [chatgpt.com](https://chatgpt.com). |
 | pi 0.83+ | `@earendil-works/pi-coding-agent` |
-| opencli 1.8.6 | Pinned. The overlays are hash-gated to this exact version. |
+| opencli 1.8.6 | `apply-overlay.mjs` hash-gates the patches to this exact version. |
 
 ## Install
 
@@ -53,7 +52,7 @@ cp -R extensions/* ~/.pi/agent/extensions/
 node overlays/apply-overlay.mjs
 ```
 
-Then confirm the bridge is alive:
+Confirm the bridge works:
 
 ```bash
 opencli doctor
@@ -68,72 +67,74 @@ pi --provider chatgpt-web --chatgpt-bridge   # B2 tools enabled
 ```
 
 Re-run `node overlays/apply-overlay.mjs` after any `npm install -g
-@jackwener/opencli` - npm overwrites the patched files. See
-[`overlays/README.md`](overlays/README.md) for what the patches change and how
-to revert them.
+@jackwener/opencli`, since npm overwrites the patched files.
+[`overlays/README.md`](overlays/README.md) covers what the patches change and
+how to revert them.
 
 ## Wire format
 
-In B2, the model calls a tool by starting a reply with a bare `tool` line
-followed by one JSON object:
+In B2, the model calls a tool by opening a reply with a bare `tool` line and one
+JSON object:
 
 ```
 tool
 {"name": "read", "arguments": {"path": "/tmp/notes.txt"}}
 ```
 
-A fenced ` ```tool ` block is accepted too, but ChatGPT strips fences often
-enough that the bare form is what the injected brief teaches. One tool call per
-reply. The result comes back on the thread as a `[Tool result: <name>]` user
-message, which is why the browser transcript stays readable.
+The parser also accepts a fenced ` ```tool ` block, but ChatGPT strips fences
+from replies, so the startup brief specifies the bare form. One tool call per
+reply. pi posts each result back as a `[Tool result: <name>]` user message,
+which keeps the browser transcript reading as an ordinary conversation.
 
-The startup brief - environment, tool catalog, call format, result loop - is
-injected on the first turn of a session. You do not write it yourself.
+The provider injects the startup brief on the first turn of a session: the
+environment, the tool catalog, the call format, and the result loop. You do not
+write it.
 
 ## Session gateway
 
-`extensions/chatgpt-gateway/` keeps concurrent pi sessions from fighting over
+`extensions/chatgpt-gateway/` stops concurrent pi sessions from fighting over
 the same Chrome tab.
 
-* **Registry** (`~/.pi/agent/chatgpt-gateway/registry.json`) tracks active
+* **Registry** at `~/.pi/agent/chatgpt-gateway/registry.json` tracks active
   sessions, their pids, and their ChatGPT `conversationId`.
-* **Lease** serializes turns. A second session that tries to take the bridge
-  mid-turn gets `gateway_busy` with the current owner rather than a corrupted
-  thread.
-* **Reaping** drops entries whose process is gone or whose last activity is
-  older than the TTL, so a crashed session does not wedge the gateway.
+* **Lease** serializes turns. A second session reaching for the bridge mid-turn
+  gets `gateway_busy` naming the current owner, instead of interleaving two
+  conversations in one tab.
+* **Reaping** drops entries whose process has exited or whose last activity
+  predates the TTL, so a crashed session does not wedge the gateway.
 
-Named browser sessions (`--browser-session`, added by the overlay) give each
-pi session its own persistent tab.
+The overlay adds `--browser-session`, which gives each pi session its own
+persistent tab.
 
 ## Configuration
 
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `OPENCLI_CHATGPT_DEBUG` | unset | `1` logs every opencli invocation, poll, and gateway transition. |
-| `PI_CHATGPT_BRIDGE` | unset | `1` forces B2 without the flag. |
+| `PI_CHATGPT_BRIDGE` | unset | `1` turns on B2 without the flag. |
 | `OPENCLI_CHATGPT_MODEL` | unset | Model slug passed through to the ChatGPT UI. |
-| `CHATGPT_GATEWAY_CAP` | `1` | Concurrent gateway holders. Raise only if you know your bridge tolerates it. |
-| `CHATGPT_GATEWAY_LEASE_TTL_SEC` | `120` | Seconds of inactivity before a lease is reaped. |
+| `CHATGPT_GATEWAY_CAP` | `1` | Read but inert. The lease rejects a second holder before it consults the cap, so raising this changes nothing today. |
+| `CHATGPT_GATEWAY_LEASE_TTL_SEC` | `120` | Seconds of inactivity before reaping a lease. |
 | `OPENCLI_ROOT` | global npm root | Where `apply-overlay.mjs` looks for opencli. |
 
 ## Known limits
 
-* **Latency.** Turns are delivered by polling `opencli chatgpt detail`, not by
-  token streaming. You get incremental text per turn, not per token.
-* **DOM fragility.** The read path prefers ChatGPT's authenticated messages
-  endpoint and falls back to scraping. Both can break when ChatGPT ships UI
-  changes. That is the cost of not using the API.
-* **One tool call per reply.** Parallel tool calls are not supported.
-* **No token accounting.** Cost and token counts report zero; the browser
+* **Latency.** The provider polls `opencli chatgpt detail` instead of streaming
+  tokens. Text arrives per turn, not per token.
+* **DOM fragility.** The read path tries ChatGPT's authenticated messages
+  endpoint first and falls back to scraping. A ChatGPT UI change can break both.
+* **One tool call per reply.** The parser reads the first tool fence in a reply.
+* **No token accounting.** Cost and token counts report zero. The browser
   session does not expose them.
-* **Version pin.** The overlays are md5-gated to opencli 1.8.6 and refuse to
-  apply to anything else.
+* **Version pin.** `apply-overlay.mjs` compares md5s against opencli 1.8.6 and
+  aborts on anything else.
+* **`CHATGPT_GATEWAY_CAP` has no effect.** The lease throws `gateway_busy` on
+  the first active registry entry, so the cap branch never runs.
 
 ## Development
 
-Rather than copying into `~/.pi/agent/extensions/` and copying back to commit,
-symlink the checkout so edits land straight in the working tree:
+Symlink the checkout into pi's extensions directory so your edits land in the
+git working tree without a copy step:
 
 ```bash
 cd ~/.pi/agent/extensions
@@ -143,26 +144,26 @@ ln -s /path/to/pi-chatgpt-web/extensions/opencli-chatgpt-provider.ts .
 ln -s /path/to/pi-chatgpt-web/extensions/chatgpt-gateway .
 ```
 
-pi resolves the symlinks and the relative `./chatgpt-gateway/*` imports work
-unchanged. Confirm the provider still registers:
+pi resolves both links, and the relative `./chatgpt-gateway/*` imports keep
+working. Confirm the provider still registers:
 
 ```bash
 pi --list-models | grep chatgpt-web    # expect: chatgpt-web  default  128K  8.2K
 ```
 
-Editors that save by writing a temp file and renaming will replace the symlink
-with a regular file. If commits stop showing your edits, check
-`ls -l ~/.pi/agent/extensions` for a link that turned into a file.
+An editor that saves by writing a temp file and renaming replaces the symlink
+with a regular file. If your edits stop appearing in `git status`, run `ls -l
+~/.pi/agent/extensions` and look for a link that turned into a file.
 
 ## Traycer
 
-The provider recognizes Traycer A2A agent-message envelopes and will route
-replies through `traycer_send_message` when a reply is expected. This is
-optional. Nothing breaks if you never use Traycer.
+The provider recognizes Traycer A2A agent-message envelopes and routes replies
+through `traycer_send_message` when the envelope expects one. Skip this section
+if you do not run Traycer.
 
 ## License
 
-Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) - the files under
-`overlays/patches/` are modifications to Apache-2.0 code from
-[opencli](https://github.com/jackwener/opencli), applied locally to your own
-install rather than redistributed here.
+Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). The files under
+`overlays/patches/` modify Apache-2.0 code from
+[opencli](https://github.com/jackwener/opencli). They patch the copy you
+installed; this repo redistributes no upstream source.
