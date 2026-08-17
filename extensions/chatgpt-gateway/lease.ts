@@ -3,7 +3,6 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { GatewayBusyError } from "./busy";
 import {
 	findActiveEntry,
-	getGatewayCap,
 	loadRegistry,
 	type RegistryEntry,
 	removeEntry,
@@ -104,8 +103,9 @@ export function acquireGatewayLease({
 		throw new GatewayBusyError(identity.piSessionId, process.pid, 0, identity.sessionKey);
 	}
 
+	// One holder, always: concurrent holders would drive the same Chrome tab and
+	// interleave two conversations. Any active entry that is not this turn blocks.
 	const registry = loadRegistry();
-	const cap = getGatewayCap();
 	const active = findActiveEntry(registry);
 	if (active) {
 		const sameHolder =
@@ -114,11 +114,6 @@ export function acquireGatewayLease({
 			active.piTurnId === piTurnId;
 		if (!sameHolder) {
 			throw new GatewayBusyError(active.piSessionId, active.pid, 1, active.sessionKey);
-		}
-	} else if (registry.entries.filter((e) => e.state === "active").length >= cap) {
-		const blocker = registry.entries.find((e) => e.state === "active");
-		if (blocker) {
-			throw new GatewayBusyError(blocker.piSessionId, blocker.pid, 1, blocker.sessionKey);
 		}
 	}
 

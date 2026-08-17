@@ -113,7 +113,6 @@ persistent tab.
 | `OPENCLI_CHATGPT_DEBUG` | unset | `1` logs every opencli invocation, poll, and gateway transition. |
 | `PI_CHATGPT_BRIDGE` | unset | `1` turns on B2 without the flag. |
 | `OPENCLI_CHATGPT_MODEL` | unset | Model slug passed through to the ChatGPT UI. |
-| `CHATGPT_GATEWAY_CAP` | `1` | Read but inert. The lease rejects a second holder before it consults the cap, so raising this changes nothing today. |
 | `CHATGPT_GATEWAY_LEASE_TTL_SEC` | `120` | Seconds of inactivity before reaping a lease. |
 | `OPENCLI_ROOT` | global npm root | Where `apply-overlay.mjs` looks for opencli. |
 
@@ -128,8 +127,9 @@ persistent tab.
   session does not expose them.
 * **Version pin.** `apply-overlay.mjs` compares md5s against opencli 1.8.6 and
   aborts on anything else.
-* **`CHATGPT_GATEWAY_CAP` has no effect.** The lease throws `gateway_busy` on
-  the first active registry entry, so the cap branch never runs.
+* **One gateway holder, no knob.** The lease throws `gateway_busy` on any active
+  registry entry that is not the current turn. Concurrent holders would drive
+  the same Chrome tab, so there is nothing to tune.
 
 ## Development
 

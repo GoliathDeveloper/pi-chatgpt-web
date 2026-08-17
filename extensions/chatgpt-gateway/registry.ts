@@ -54,12 +54,6 @@ export function getLeaseTtlMs(): number {
 	return Number.isFinite(sec) && sec > 0 ? sec * 1000 : 120_000;
 }
 
-export function getGatewayCap(): number {
-	const raw = process.env.CHATGPT_GATEWAY_CAP;
-	const cap = raw ? Number.parseInt(raw, 10) : 1;
-	return Number.isFinite(cap) && cap > 0 ? cap : 1;
-}
-
 function sleepMs(ms: number): void {
 	const end = Date.now() + ms;
 	while (Date.now() < end) {
