@@ -7,11 +7,21 @@
  * - Rollback: delete this file, restart pi
  * - Debug: OPENCLI_CHATGPT_DEBUG=1 pi --provider chatgpt-web ...
  *
+ * Branch mode (fresh conversations only): a new chat automatically carries the tail of
+ * the most recent prior ChatGPT thread (gateway registry) as a reference preamble —
+ * emulated branch, since OpenCLI 2.0.3 has no native branch. Chain: thread N -> N+1 -> ...
+ * OPENCLI_CHATGPT_BRANCH_FROM=<convId|URL> overrides the source; OPENCLI_CHATGPT_BRANCH_TAIL=<n>
+ * messages (default 6); OPENCLI_CHATGPT_BRANCH_BUDGET=<chars> (default 12000);
+ * OPENCLI_CHATGPT_BRANCH_OFF=1 disables auto-branching.
+ *
  * B1 (default): chat-only, no pi tools. `-f chatgpt-bridge`, PI_CHATGPT_BRIDGE=1, Traycer A2A child, or agent-message envelope for B2.
  * Delivery: ask --wait false, then poll detail --wait false for incremental text deltas.
  */
 
 import { execFileSync, spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	type AssistantMessage,
@@ -1935,6 +1945,12 @@ function persistConversationId(id: string): void {
 	}
 	conversationId = id;
 	extensionApi.appendEntry(ENTRY_TYPE, { conversationId: id });
+	try {
+		const markerPath = path.join(homedir(), ".pi", "agent", "chatgpt-gateway", "last-conversation.json");
+		writeFileSync(markerPath, JSON.stringify({ conversationId: id, updatedAt: new Date().toISOString() }), "utf8");
+	} catch (error) {
+		debugLog(`last-conversation marker write failed: ${String(error).slice(0, 80)}`);
+	}
 	debugLog(`persist conversationId=${id}`);
 	notifyGatewayConversationId(id, debugLog);
 }
@@ -2367,6 +2383,114 @@ function isPageGenerating(rows: OpenCliMessageRow[]): boolean {
 	return rows.some((row) => row.Generating === true);
 }
 
+const BRANCH_TAIL_DEFAULT = 6;
+const BRANCH_BUDGET_DEFAULT = 12_000;
+const BRANCH_MSG_MAX = 4_000;
+
+/**
+ * Emulated branch (OpenCLI 2.0.3 has no native branch/fork): read the tail of a source
+ * ChatGPT conversation and format it as a reference preamble for a fresh --new chat.
+ * Source resolution: OPENCLI_CHATGPT_BRANCH_FROM if set; otherwise the most recent
+ * conversationId in the gateway registry (auto-chaining: thread N -> thread N+1 -> ...).
+ * OPENCLI_CHATGPT_BRANCH_OFF=1 disables auto-branching. Returns null on any read failure
+ * (fail-open: the turn proceeds as a plain --new).
+ */
+function resolveBranchSource(): string | null {
+	if (process.env.OPENCLI_CHATGPT_BRANCH_OFF === "1") {
+		return null;
+	}
+	const explicit = process.env.OPENCLI_CHATGPT_BRANCH_FROM?.trim();
+	if (explicit) {
+		return explicit;
+	}
+	try {
+		const registry = loadRegistry();
+		const candidates = (registry.entries ?? [])
+			.filter((entry) => entry.conversationId)
+			.sort((a, b) => (b.lastActivity ?? "").localeCompare(a.lastActivity ?? ""));
+		const live = candidates[0]?.conversationId ?? null;
+		if (live) {
+			return live;
+		}
+	} catch {
+		// fall through to durable marker
+	}
+	try {
+		const markerPath = path.join(homedir(), ".pi", "agent", "chatgpt-gateway", "last-conversation.json");
+		if (existsSync(markerPath)) {
+			const marker = JSON.parse(readFileSync(markerPath, "utf8")) as { conversationId?: string };
+			return marker.conversationId ?? null;
+		}
+	} catch {
+		// no durable marker
+	}
+	return null;
+}
+
+async function buildBranchPreamble(signal?: AbortSignal): Promise<string | null> {
+	const source = resolveBranchSource();
+	if (!source) {
+		return null;
+	}
+	debugLog(`branch: source=${source}`);
+	const tailN = Math.max(1, Number.parseInt(process.env.OPENCLI_CHATGPT_BRANCH_TAIL ?? "", 10) || BRANCH_TAIL_DEFAULT);
+	const budget = Math.max(1_000, Number.parseInt(process.env.OPENCLI_CHATGPT_BRANCH_BUDGET ?? "", 10) || BRANCH_BUDGET_DEFAULT);
+	try {
+		const result = await spawnOpenCli(
+			[
+				"chatgpt",
+				"detail",
+				source,
+				"-f",
+				"json",
+				"--markdown",
+				"true",
+				"--wait",
+				"false",
+				"--window",
+				"background",
+			],
+			{ signal, timeout: 30_000 },
+		);
+		if (result.code !== 0 || result.killed) {
+			debugLog(`branch: detail failed for ${source} — falling back to plain --new`);
+			return null;
+		}
+		const rows = parseJsonRows<OpenCliMessageRow>(result.stdout).filter(
+			(row) => (row.Text ?? "").trim() && (row.Role === "user" || row.Role === "assistant"),
+		);
+		if (rows.length === 0) {
+			debugLog("branch: source has no readable messages — falling back to plain --new");
+			return null;
+		}
+		const tail = rows.slice(-tailN);
+		const perMsg = Math.max(200, Math.floor(BRANCH_MSG_MAX));
+		const parts: string[] = [];
+		let used = 0;
+		for (const row of tail) {
+			const role = row.Role === "user" ? "USER" : "ASSISTANT";
+			let text = (row.Text ?? "").trim();
+			if (text.length > perMsg) {
+				text = text.slice(0, perMsg) + " …[truncated]";
+			}
+			const block = `${role}:\n${text}`;
+			if (used + block.length > budget && parts.length > 0) {
+				break;
+			}
+			parts.push(block);
+			used += block.length;
+		}
+		if (parts.length === 0) {
+			return null;
+		}
+		const header = `[Branch carry-over from ChatGPT conversation ${source} — reference context only. Do not respond to this section, do not summarize it, and do not ask about it. The actual task follows after the line "---".]`;
+		return `${header}\n\n${parts.join("\n\n")}`;
+	} catch (error) {
+		debugLog(`branch: read error ${String(error).slice(0, 120)} — falling back to plain --new`);
+		return null;
+	}
+}
+
 async function fetchFinalViaDetailWait(
 	conversationIdForPoll: string,
 	baseline: AssistantBaseline,
@@ -2726,6 +2850,15 @@ async function runChatGptTurn(
 		throw new Error("adapter_failure: empty prompt");
 	}
 
+	debugLog(`outbound kind=${outbound.kind} chars=${outbound.text.length} preview=${outbound.text.slice(0, 80)}`);
+	let promptWithBranch = outbound.text;
+	if (!conversationId) {
+		const branchPreamble = await buildBranchPreamble(signal);
+		if (branchPreamble) {
+			promptWithBranch = `${branchPreamble}\n\n---\n\n${outbound.text}`;
+			debugLog(`branch: preamble attached chars=${branchPreamble.length}`);
+		}
+	}
 	const existingConversationId = conversationId;
 	logContinuityReuse(existingConversationId);
 	const baseline: AssistantBaseline = existingConversationId
