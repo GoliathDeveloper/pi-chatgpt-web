@@ -1,5 +1,10 @@
 # opencli overlays
 
+**LEGACY — opencli 1.8.6 only.** The pinned opencli (2.0.3) ships native session
+support (`--site-session`, `--keep-tab`) and does **not** need these patches.
+`apply-overlay.mjs` will abort against 2.0.3 by design (md5 gate). Kept for
+reference/revert workflows on 1.8.6 installs.
+
 Local patches against `@jackwener/opencli@1.8.6`. They add the named-tab support
 the session gateway depends on. Without them the provider handles single-session
 chat, but two pi sessions will contend for one Chrome tab.

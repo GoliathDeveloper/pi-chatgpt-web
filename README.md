@@ -38,18 +38,17 @@ native tool invocations.
 | Node.js 20+ | pi and opencli are npm packages. |
 | Google Chrome | Logged into [chatgpt.com](https://chatgpt.com). |
 | pi 0.83+ | `@earendil-works/pi-coding-agent` |
-| opencli 1.8.6 | `apply-overlay.mjs` hash-gates the patches to this exact version. |
+| opencli 2.0.3 | Pinned. No overlays needed — 2.0.3 ships native `--site-session` / `--keep-tab` session support. |
 
 ## Install
 
 ```bash
 npm install -g @earendil-works/pi-coding-agent
-npm install -g @jackwener/opencli@1.8.6
+npm install -g @jackwener/opencli@2.0.3
 
-git clone https://github.com/tzachbon/pi-chatgpt-web.git
+git clone https://github.com/GoliathDeveloper/pi-chatgpt-web.git
 cd pi-chatgpt-web
 cp -R extensions/* ~/.pi/agent/extensions/
-node overlays/apply-overlay.mjs
 ```
 
 Confirm the bridge works:
@@ -66,10 +65,10 @@ pi --provider chatgpt-web                    # B1 chat-only
 pi --provider chatgpt-web --chatgpt-bridge   # B2 tools enabled
 ```
 
-Re-run `node overlays/apply-overlay.mjs` after any `npm install -g
-@jackwener/opencli`, since npm overwrites the patched files.
-[`overlays/README.md`](overlays/README.md) covers what the patches change and
-how to revert them.
+OpenCLI 2.0.3 needs no overlay step: the named-tab/session behavior the gateway
+depends on is native in 2.0.3 (`--site-session`, `--keep-tab`). The
+[`overlays/`](overlays/README.md) directory is legacy tooling for opencli 1.8.6
+only — do not run `apply-overlay.mjs` against 2.0.3 (its md5 gate rejects it).
 
 ## Wire format
 
@@ -125,8 +124,8 @@ persistent tab.
 * **One tool call per reply.** The parser reads the first tool fence in a reply.
 * **No token accounting.** Cost and token counts report zero. The browser
   session does not expose them.
-* **Version pin.** `apply-overlay.mjs` compares md5s against opencli 1.8.6 and
-  aborts on anything else.
+* **Version pin.** opencli is pinned at 2.0.3. The 1.8.6-era overlay patches are
+  obsolete on this version; `apply-overlay.mjs` aborts by design against 2.0.3.
 * **One gateway holder, no knob.** The lease throws `gateway_busy` on any active
   registry entry that is not the current turn. Concurrent holders would drive
   the same Chrome tab, so there is nothing to tune.
