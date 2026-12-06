@@ -170,7 +170,19 @@ function looksLikeIncompleteToolBlock(text: string): boolean {
 	return false;
 }
 
-function rejectIncompleteFenceAttempt(text: string, context: string): never {
+function rejectIncompleteFenceAttempt(
+	text: string,
+	context: string,
+	resumeEligible = false,
+): void {
+	if (STALL_RESUME_ENABLED && resumeEligible) {
+		// Route through the typed stall error so the recovery loop in
+		// pollAssistantTextWithStallRecovery can nudge a regeneration instead of
+		// failing the whole turn. The attempt budget is enforced there. Only the
+		// poll-loop sites pass resumeEligible=true: they always run inside the
+		// recovery wrapper while the flag is enabled.
+		throw new IncompleteFenceStallError(text, 0, context);
+	}
 	logTurnOutcome("incomplete-fence-died");
 	rejectIncompleteToolFence(text, context);
 }
@@ -680,7 +692,10 @@ const MAX_FABRICATION_GUARD_ATTEMPTS = 2;
 const MAX_TRAYCER_REPLY_GUARD_ATTEMPTS = 2;
 const MAX_PLAN_CONTINUATION_ATTEMPTS = 2;
 const MAX_INCOMPLETE_FENCE_RESUME_ATTEMPTS = 2;
-const STALL_RESUME_ENABLED = false;
+// OpenCLI 2.0.3 era: ChatGPT web truncates tool fences mid-generation at a
+// meaningful rate. Re-enable the stall-resume loop (nudge + regenerate, capped)
+// so truncated fences are recovered instead of killing the turn.
+const STALL_RESUME_ENABLED = true;
 const MAX_ECHO_VERIFICATION_ATTEMPTS = 1;
 const MAX_TOOL_ERROR_RETRY_ATTEMPTS = 1;
 
@@ -2153,7 +2168,21 @@ function parseJsonRows<T>(stdout: string): T[] {
 		return [];
 	}
 	const parsed = JSON.parse(trimmed) as T[] | T;
-	return Array.isArray(parsed) ? parsed : [parsed];
+	const rows = Array.isArray(parsed) ? parsed : [parsed];
+	// OpenCLI 2.0.x wraps `-f json` output in a {ok, data} envelope while 1.8.6
+	// emitted the bare array/object. Unwrap the envelope when present so both
+	// shapes resolve to the underlying data rows.
+	if (
+		rows.length === 1 &&
+		rows[0] &&
+		typeof rows[0] === "object" &&
+		!Array.isArray(rows[0]) &&
+		"data" in rows[0] &&
+		Array.isArray((rows[0] as { data?: unknown }).data)
+	) {
+		return (rows[0] as { data: T[] }).data;
+	}
+	return rows;
 }
 
 function getAssistantTexts(rows: OpenCliMessageRow[]): string[] {
@@ -2626,7 +2655,7 @@ async function pollAssistantText(
 				textAgeMs >= MIN_TEXT_AGE_MS &&
 				assistantText.length <= INCOMPLETE_FENCE_FAST_FAIL_MAX_LEN
 			) {
-				rejectIncompleteFenceAttempt(assistantText, "poll stable short incomplete fence");
+				rejectIncompleteFenceAttempt(assistantText, "poll stable short incomplete fence", true);
 			}
 			enforceIncompleteFenceStall(assistantText, incompleteFenceStall, "poll stable");
 			continue;
@@ -2646,7 +2675,7 @@ async function pollAssistantText(
 			textAgeMs >= MIN_TEXT_AGE_MS
 		) {
 			if (looksLikeIncompleteToolBlock(assistantText)) {
-				rejectIncompleteFenceAttempt(assistantText, "poll complete incomplete fence");
+				rejectIncompleteFenceAttempt(assistantText, "poll complete incomplete fence", true);
 			}
 			debugLog(
 				`poll complete count=${pollCount} textLen=${assistantText.length} stablePolls=${stablePolls}`,
